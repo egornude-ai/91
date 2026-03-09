@@ -1,344 +1,248 @@
 #!/usr/bin/env python3
-
+"""
+SMI V4.3 Walk-Forward Optimizer Backend API Tests
+Tests for: 5 symbols, Telegram alerts, diagnostics export, chat discovery
+"""
 import requests
 import sys
-import time
-from datetime import datetime
 import json
+import os
+from datetime import datetime
 
-class SMIOptimizationTester:
-    def __init__(self, base_url="https://trading-v4-2.preview.emergentagent.com/api"):
-        self.base_url = base_url
+# Use the public endpoint from environment
+BASE_URL = "https://trading-v4-2.preview.emergentagent.com/api"
+
+class SMIV43APITester:
+    def __init__(self):
         self.tests_run = 0
         self.tests_passed = 0
+        self.expected_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "ARBUSDT"]
         
-    def run_test(self, name, method, endpoint, expected_status, data=None, headers=None):
-        """Run a single API test"""
-        url = f"{self.base_url}/{endpoint}"
-        if headers is None:
-            headers = {'Content-Type': 'application/json'}
-
+    def run_test(self, name, func):
+        """Run a single test function"""
         self.tests_run += 1
         print(f"\n🔍 Testing {name}...")
-        print(f"   {method} {url}")
         
         try:
-            start_time = time.time()
-            
-            if method == 'GET':
-                response = requests.get(url, headers=headers, timeout=30)
-            elif method == 'POST':
-                response = requests.post(url, json=data, headers=headers, timeout=30)
-            
-            elapsed = time.time() - start_time
-            
-            success = response.status_code == expected_status
-            if success:
+            result = func()
+            if result:
                 self.tests_passed += 1
-                print(f"✅ Passed - Status: {response.status_code} ({elapsed:.2f}s)")
+                print(f"✅ Passed")
+                return True
             else:
-                print(f"❌ Failed - Expected {expected_status}, got {response.status_code} ({elapsed:.2f}s)")
-                if response.text:
-                    print(f"   Response: {response.text[:200]}...")
-
-            try:
-                response_json = response.json() if response.text else {}
-            except:
-                response_json = {}
-                
-            return success, response_json
-
-        except requests.exceptions.Timeout:
-            print(f"❌ Failed - Timeout after 30s")
-            return False, {}
+                print(f"❌ Failed")
+                return False
         except Exception as e:
             print(f"❌ Failed - Error: {str(e)}")
-            return False, {}
+            return False
 
-    def test_optimization_report_structure(self, response_data):
-        """Test the structure and fields of optimization report response"""
-        print("\n🔍 Validating Optimization Report Structure...")
-        
-        required_fields = [
-            'symbols', 'is_running', 'last_run', 'run_count', 'configs_tested_per_symbol',
-            'target', 'optimization_symbols', 'data_months', 'validation_split', 
-            'timestamp', 'optimization_phase'
-        ]
-        
-        missing_fields = []
-        for field in required_fields:
-            if field not in response_data:
-                missing_fields.append(field)
-        
-        if missing_fields:
-            print(f"❌ Missing required fields: {missing_fields}")
+    def test_optimization_report_5_symbols(self):
+        """Test GET /api/analytics/optimization-report includes 5 symbols"""
+        response = requests.get(f"{BASE_URL}/analytics/optimization-report", timeout=30)
+        if response.status_code != 200:
+            print(f"Status code: {response.status_code}")
             return False
         
-        # Test symbols data structure
-        symbols = response_data.get('symbols', {})
-        for symbol in ['BTCUSDT', 'ETHUSDT']:
-            if symbol not in symbols:
-                print(f"❌ Missing symbol data for {symbol}")
-                return False
-                
-            sym_data = symbols[symbol]
-            symbol_fields = ['win_rate', 'profit_factor', 'max_drawdown', 'total_trades']
-            
-            for field in symbol_fields:
-                if field not in sym_data:
-                    print(f"❌ Missing field '{field}' for {symbol}")
-                    return False
-            
-            # Test V4.2 specific fields
-            v42_fields = ['window_results', 'is_robust', 'windows_passed']
-            for field in v42_fields:
-                if field not in sym_data:
-                    print(f"❌ Missing V4.2 field '{field}' for {symbol}")
-                    return False
-            
-            # Test window results structure
-            window_results = sym_data.get('window_results', [])
-            if isinstance(window_results, list) and len(window_results) > 0:
-                for window in window_results:
-                    if not all(field in window for field in ['window', 'wr', 'pf', 'trades', 'passed']):
-                        print(f"❌ Invalid window result structure for {symbol}")
-                        return False
-            
-            # Check if source is cache (as expected after optimization)
-            source = sym_data.get('source')
-            if source == 'cache':
-                print(f"✅ {symbol} showing cached results")
-            else:
-                print(f"⚠️  {symbol} source: {source} (expected: cache)")
+        data = response.json()
+        optimization_symbols = data.get("optimization_symbols", [])
         
-        print("✅ Optimization Report Structure Valid")
+        print(f"Found symbols: {optimization_symbols}")
+        
+        # Check if all 5 expected symbols are present
+        for symbol in self.expected_symbols:
+            if symbol not in optimization_symbols:
+                print(f"Missing symbol: {symbol}")
+                return False
+        
+        print(f"✓ All 5 symbols present: {optimization_symbols}")
+        return len(optimization_symbols) == 5
+
+    def test_run_optimization_now(self):
+        """Test POST /api/analytics/run-optimization-now starts for all 5 symbols"""
+        response = requests.post(f"{BASE_URL}/analytics/run-optimization-now", timeout=30)
+        
+        if response.status_code != 200:
+            print(f"Status code: {response.status_code}")
+            return False
+        
+        data = response.json()
+        status = data.get("status")
+        message = data.get("message", "")
+        
+        print(f"Status: {status}, Message: {message}")
+        
+        # Should return either "started" or "already_running"/"running" 
+        valid_statuses = ["started", "already_running", "running", "completed"]
+        
+        if status not in valid_statuses:
+            print(f"Invalid status: {status}")
+            return False
+            
         return True
 
-    def test_window_results_validation(self, response_data):
-        """Test V4.2 rolling window results validation"""
-        print("\n🔍 Testing Rolling Window Results (V4.2)...")
+    def test_export_diagnostics_json(self):
+        """Test GET /api/analytics/export-diagnostics?format=json returns JSON with 5 symbols"""
+        response = requests.get(f"{BASE_URL}/analytics/export-diagnostics?format=json", timeout=30)
         
-        symbols = response_data.get('symbols', {})
-        for symbol in ['BTCUSDT', 'ETHUSDT']:
-            sym_data = symbols.get(symbol, {})
-            window_results = sym_data.get('window_results', [])
+        if response.status_code != 200:
+            print(f"Status code: {response.status_code}")
+            return False
+        
+        try:
+            data = response.json()
+            symbols = data.get("symbols", [])
             
-            if not isinstance(window_results, list):
-                print(f"❌ {symbol} window_results should be a list")
+            if not isinstance(symbols, list):
+                print(f"Expected symbols array, got: {type(symbols)}")
                 return False
-            
-            # Should have 3 windows for V4.2
-            expected_windows = 3
-            if len(window_results) != expected_windows:
-                print(f"⚠️  {symbol} has {len(window_results)} windows (expected: {expected_windows})")
-            
-            for i, window in enumerate(window_results):
-                window_num = window.get('window')
-                wr = window.get('wr', 0)
-                pf = window.get('pf', 0)
-                trades = window.get('trades', 0)
-                passed = window.get('passed', False)
                 
-                # Validate robustness criteria: WR > 50% AND PF > 1.5
-                expected_pass = wr > 50 and pf > 1.5
-                if passed != expected_pass:
-                    print(f"❌ {symbol} W{window_num}: Pass status mismatch. WR:{wr:.1f}% PF:{pf:.2f} Passed:{passed}")
+            print(f"Export symbols: {symbols}")
+            
+            # Should contain all 5 symbols
+            for symbol in self.expected_symbols:
+                if symbol not in symbols:
+                    print(f"Missing symbol in export: {symbol}")
                     return False
-                
-                print(f"   {symbol} W{window_num}: WR {wr:.1f}% | PF {pf:.2f} | {trades}T | {'PASS' if passed else 'FAIL'}")
             
-            # Check robustness determination
-            is_robust = sym_data.get('is_robust', False)
-            windows_passed = sym_data.get('windows_passed', 0)
+            return True
             
-            actual_passed = sum(1 for w in window_results if w.get('passed', False))
-            if windows_passed != actual_passed:
-                print(f"❌ {symbol} windows_passed count mismatch: {windows_passed} vs {actual_passed}")
-                return False
-            
-            # V4.2 strict rule: ROBUST = 3/3 windows pass
-            expected_robust = actual_passed == 3
-            if is_robust != expected_robust:
-                print(f"❌ {symbol} robustness status mismatch: is_robust={is_robust}, passed={actual_passed}/3")
-                return False
-            
-            badge_status = "ROBUST 3/3" if is_robust else f"{actual_passed}/3"
-            print(f"✅ {symbol}: {badge_status} badge validation passed")
+        except json.JSONDecodeError:
+            print("Response is not valid JSON")
+            return False
+
+    def test_export_diagnostics_csv(self):
+        """Test GET /api/analytics/export-diagnostics?format=csv returns CSV content-type"""
+        response = requests.get(f"{BASE_URL}/analytics/export-diagnostics?format=csv", timeout=30)
         
-        print("✅ Rolling Window Results Validation Complete")
+        if response.status_code != 200:
+            print(f"Status code: {response.status_code}")
+            return False
+        
+        content_type = response.headers.get('content-type', '')
+        
+        print(f"Content-Type: {content_type}")
+        
+        # Should return CSV content type
+        if 'csv' not in content_type.lower() and 'text' not in content_type.lower():
+            print(f"Expected CSV content-type, got: {content_type}")
+            return False
+            
+        # Check if response has content
+        if len(response.content) == 0:
+            print("Empty CSV response")
+            return False
+            
+        print(f"CSV response size: {len(response.content)} bytes")
         return True
 
-    def test_non_robust_candidates(self, response_data):
-        """Test non-robust candidates structure"""
-        print("\n🔍 Testing Non-Robust Candidates...")
+    def test_telegram_discover_chat_id(self):
+        """Test POST /api/telegram/discover-chat-id returns success or /start message"""
+        response = requests.post(f"{BASE_URL}/telegram/discover-chat-id", timeout=15)
         
-        symbols = response_data.get('symbols', {})
-        for symbol in ['BTCUSDT', 'ETHUSDT']:
-            sym_data = symbols.get(symbol, {})
-            non_robust = sym_data.get('non_robust_candidates', [])
-            
-            if not isinstance(non_robust, list):
-                print(f"❌ {symbol} non_robust_candidates should be a list")
-                return False
-            
-            for candidate in non_robust:
-                required_fields = ['config_name', 'windows_passed', 'win_rate', 'profit_factor']
-                for field in required_fields:
-                    if field not in candidate:
-                        print(f"❌ Missing field '{field}' in non_robust_candidates for {symbol}")
-                        return False
-                
-                # Should have window_results
-                if 'window_results' in candidate and isinstance(candidate['window_results'], list):
-                    print(f"   {symbol} candidate: {candidate['config_name']} ({candidate['windows_passed']}/3)")
-            
-            print(f"✅ {symbol}: {len(non_robust)} non-robust candidates validated")
+        if response.status_code != 200:
+            print(f"Status code: {response.status_code}")
+            return False
         
-        return True
+        data = response.json()
+        success = data.get("success", False)
+        message = data.get("message", "")
+        
+        print(f"Success: {success}, Message: {message}")
+        
+        # Should either succeed or tell user to send /start
+        if success or "start" in message.lower():
+            return True
+        
+        print(f"Unexpected response: {data}")
+        return False
 
-    def test_failure_log(self, response_data):
-        """Test failure log structure"""
-        print("\n🔍 Testing Failure Log...")
+    def test_telegram_config(self):
+        """Test GET /api/telegram/config returns config with notify_robust_config flag"""
+        response = requests.get(f"{BASE_URL}/telegram/config", timeout=15)
         
-        symbols = response_data.get('symbols', {})
-        for symbol in ['BTCUSDT', 'ETHUSDT']:
-            sym_data = symbols.get(symbol, {})
-            failure_log = sym_data.get('failure_log', [])
-            
-            if not isinstance(failure_log, list):
-                print(f"❌ {symbol} failure_log should be a list")
+        if response.status_code != 200:
+            print(f"Status code: {response.status_code}")
+            return False
+        
+        data = response.json()
+        
+        # Should have notify_robust_config flag
+        if "notify_robust_config" not in data:
+            print(f"Missing notify_robust_config in config: {list(data.keys())}")
+            return False
+        
+        notify_robust = data.get("notify_robust_config")
+        print(f"notify_robust_config: {notify_robust}")
+        
+        return isinstance(notify_robust, bool)
+
+    def test_optimization_report_structure(self):
+        """Test optimization report has expected V4.3 structure"""
+        response = requests.get(f"{BASE_URL}/analytics/optimization-report", timeout=30)
+        
+        if response.status_code != 200:
+            return False
+        
+        data = response.json()
+        
+        # Check for key V4.3 fields
+        required_fields = ["optimization_symbols", "is_running", "optimization_phase"]
+        
+        for field in required_fields:
+            if field not in data:
+                print(f"Missing required field: {field}")
                 return False
-            
-            for log_entry in failure_log:
-                required_fields = ['dir', 'entry', 'exit', 'pnl', 'reason']
-                for field in required_fields:
-                    if field not in log_entry:
-                        print(f"❌ Missing field '{field}' in failure_log for {symbol}")
+        
+        # Check symbols structure
+        symbols_data = data.get("symbols", {})
+        
+        for symbol in self.expected_symbols:
+            if symbol in symbols_data:
+                symbol_data = symbols_data[symbol]
+                # Check for basic metrics
+                expected_metrics = ["win_rate", "profit_factor", "total_pl"]
+                
+                for metric in expected_metrics:
+                    if metric not in symbol_data:
+                        print(f"Missing metric {metric} for {symbol}")
                         return False
-            
-            print(f"✅ {symbol}: {len(failure_log)} failure log entries validated")
         
         return True
 
 def main():
+    """Run all V4.3 tests"""
+    tester = SMIV43APITester()
+    
     print("=" * 60)
-    print("🚀 SMI V4.2 Robustness Engine API Testing")
+    print("SMI V4.3 Walk-Forward Optimizer Backend API Tests")
     print("=" * 60)
     
-    tester = SMIOptimizationTester()
+    # Test core V4.3 features
+    tests = [
+        ("Optimization Report - 5 Symbols Support", tester.test_optimization_report_5_symbols),
+        ("Run Optimization - All 5 Symbols", tester.test_run_optimization_now),
+        ("Export Diagnostics JSON - Symbol Array", tester.test_export_diagnostics_json),
+        ("Export Diagnostics CSV - Content Type", tester.test_export_diagnostics_csv),
+        ("Telegram Chat ID Discovery", tester.test_telegram_discover_chat_id),
+        ("Telegram Config - Robust Notifications", tester.test_telegram_config),
+        ("Optimization Report Structure", tester.test_optimization_report_structure),
+    ]
     
-    # Test 1: Get optimization report (should return cached results)
-    print("\n📊 TEST 1: GET /api/analytics/optimization-report")
-    success, report_data = tester.run_test(
-        "Optimization Report", 
-        "GET", 
-        "analytics/optimization-report", 
-        200
-    )
+    for name, test_func in tests:
+        tester.run_test(name, test_func)
     
-    if not success:
-        print("❌ CRITICAL: Could not fetch optimization report")
-        return 1
-    
-    # Validate report structure
-    if not tester.test_optimization_report_structure(report_data):
-        print("❌ CRITICAL: Optimization report structure invalid")
-        return 1
-    
-    # Test source=cache validation
-    symbols = report_data.get('symbols', {})
-    cache_status = {}
-    for symbol in ['BTCUSDT', 'ETHUSDT']:
-        source = symbols.get(symbol, {}).get('source', 'unknown')
-        cache_status[symbol] = source
-        if source == 'cache':
-            print(f"✅ {symbol}: Using cached optimization results")
-        else:
-            print(f"⚠️  {symbol}: Source is '{source}' (not cached)")
-    
-    # Test V4.2 specific validations
-    if not tester.test_window_results_validation(report_data):
-        print("❌ CRITICAL: Window results validation failed")
-        return 1
-    
-    if not tester.test_non_robust_candidates(report_data):
-        print("❌ CRITICAL: Non-robust candidates validation failed")  
-        return 1
-    
-    if not tester.test_failure_log(report_data):
-        print("❌ CRITICAL: Failure log validation failed")
-        return 1
-    
-    # Test 2: Trigger optimization (but don't wait for completion)
-    print(f"\n🔄 TEST 2: POST /api/analytics/run-optimization-now")
-    print("   NOTE: Testing trigger only (not waiting for 3+ minute completion)")
-    
-    success, trigger_data = tester.run_test(
-        "Trigger Optimization", 
-        "POST", 
-        "analytics/run-optimization-now", 
-        200
-    )
-    
-    if success:
-        status = trigger_data.get('status', 'unknown')
-        message = trigger_data.get('message', '')
-        
-        if status == 'started':
-            print("✅ Optimization successfully triggered")
-            print(f"   Message: {message}")
-        elif status == 'already_running':
-            print("✅ Optimization already running (expected if recently triggered)")
-            print(f"   Message: {message}")
-        else:
-            print(f"⚠️  Unexpected status: {status}")
-    
-    # Test 3: Verify expected data structure elements
-    print("\n📋 TEST 3: Data Structure Validation")
-    
-    validation_checks = {
-        "Optimization symbols": report_data.get('optimization_symbols', []),
-        "V4.2 validation split": report_data.get('validation_split', ''),
-        "Data months": report_data.get('data_months', 0),
-        "Robustness rule": report_data.get('robustness_rule', ''),
-        "TP structure": report_data.get('tp_structure', ''),
-        "Signal enhancements": report_data.get('signal_enhancements', []),
-    }
-    
-    for check_name, check_value in validation_checks.items():
-        if check_value:
-            print(f"✅ {check_name}: {check_value}")
-        else:
-            print(f"❌ Missing {check_name}")
-    
-    # Print summary
+    # Summary
     print("\n" + "=" * 60)
-    print("📊 TESTING SUMMARY")
+    print(f"📊 RESULTS: {tester.tests_passed}/{tester.tests_run} tests passed")
     print("=" * 60)
-    print(f"Tests Run: {tester.tests_run}")
-    print(f"Tests Passed: {tester.tests_passed}")
-    print(f"Success Rate: {(tester.tests_passed/tester.tests_run*100):.1f}%")
     
-    if cache_status['BTCUSDT'] == 'cache' and cache_status['ETHUSDT'] == 'cache':
-        print("✅ Both symbols showing cached optimization results")
+    if tester.tests_passed == tester.tests_run:
+        print("🎉 All V4.3 backend API tests PASSED!")
+        return 0
     else:
-        print(f"⚠️  Cache status - BTC: {cache_status['BTCUSDT']}, ETH: {cache_status['ETHUSDT']}")
-    
-    # Extract key metrics for summary
-    btc_data = symbols.get('BTCUSDT', {})
-    eth_data = symbols.get('ETHUSDT', {})
-    
-    print(f"\n📈 ROBUSTNESS STATUS:")
-    for symbol, data in [('BTCUSDT', btc_data), ('ETHUSDT', eth_data)]:
-        is_robust = data.get('is_robust', False)
-        windows_passed = data.get('windows_passed', 0)
-        win_rate = data.get('win_rate', 0)
-        profit_factor = data.get('profit_factor', 0)
-        
-        status = f"ROBUST 3/3" if is_robust else f"{windows_passed}/3"
-        print(f"   {symbol}: {status} | WR {win_rate:.1f}% | PF {profit_factor:.2f}")
-    
-    return 0 if tester.tests_passed == tester.tests_run else 1
+        print("❌ Some tests FAILED")
+        print("\nNote: Optimizer may be running (~15 min), which can affect export data availability")
+        return 1
 
 if __name__ == "__main__":
     sys.exit(main())

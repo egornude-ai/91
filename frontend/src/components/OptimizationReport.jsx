@@ -3,7 +3,8 @@ import axios from "axios";
 import { cn } from "@/lib/utils";
 import {
   RefreshCw, Target, TrendingUp, BarChart3, Zap, CheckCircle,
-  Clock, AlertTriangle, Activity, ChevronDown, ChevronUp, ShieldCheck
+  Clock, AlertTriangle, Activity, ChevronDown, ChevronUp, ShieldCheck,
+  Download
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -386,7 +387,7 @@ export default function OptimizationReport({ compact = false }) {
     try {
       const res = await axios.post(`${API}/analytics/run-optimization-now`);
       if (res.data.status === "started") {
-        toast.success("V4.2 Robustness Optimizer started for BTC + ETH");
+        toast.success("V4.3 Walk-Forward Optimizer started for all symbols");
         setTimeout(fetchReport, 3000);
       } else {
         toast.info(res.data.message || "Already running");
@@ -400,6 +401,37 @@ export default function OptimizationReport({ compact = false }) {
 
   const phase = report?.optimization_phase;
   const isRunning = report?.is_running;
+
+  const exportDiagnostics = async (format = "json") => {
+    try {
+      if (format === "csv") {
+        const res = await axios.get(`${API}/analytics/export-diagnostics?format=csv`, { responseType: "blob" });
+        const url = window.URL.createObjectURL(new Blob([res.data]));
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "smi_diagnostics.csv");
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+        toast.success("CSV exported");
+      } else {
+        const res = await axios.get(`${API}/analytics/export-diagnostics?format=json`);
+        const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: "application/json" });
+        const url = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "smi_diagnostics.json");
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+        toast.success("JSON exported");
+      }
+    } catch {
+      toast.error("Export failed");
+    }
+  };
 
   const phaseColor = {
     TARGET_REACHED: "text-[#00FF94]",
@@ -415,7 +447,7 @@ export default function OptimizationReport({ compact = false }) {
         <div className="flex items-center gap-2">
           <Target className="h-4 w-4 text-[#007AFF]" />
           <h3 className="font-mono text-sm font-semibold text-white uppercase tracking-wider">
-            Robustness Optimizer V4.2
+            Walk-Forward Optimizer V4.3
           </h3>
           {isRunning && (
             <span className="flex items-center gap-1 text-[10px] text-[#FFD600]">
@@ -424,6 +456,12 @@ export default function OptimizationReport({ compact = false }) {
           )}
         </div>
         <div className="flex items-center gap-2">
+          <button onClick={() => exportDiagnostics("csv")} className="text-[#555] hover:text-[#FFD600] transition-colors" title="Export CSV" data-testid="export-csv-btn">
+            <Download className="h-4 w-4" />
+          </button>
+          <button onClick={() => exportDiagnostics("json")} className="text-[#555] hover:text-[#007AFF] transition-colors" title="Export JSON" data-testid="export-json-btn">
+            <Download className="h-4 w-4" />
+          </button>
           <button onClick={fetchReport} className="text-[#555] hover:text-white" data-testid="refresh-opt-report">
             <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
           </button>
@@ -437,7 +475,7 @@ export default function OptimizationReport({ compact = false }) {
             {triggering || isRunning ? (
               <><RefreshCw className="h-3 w-3 mr-1 animate-spin" />Running...</>
             ) : (
-              <><ShieldCheck className="h-3 w-3 mr-1" />Run Robustness Check</>
+              <><ShieldCheck className="h-3 w-3 mr-1" />Run Walk-Forward</>
             )}
           </Button>
         </div>
@@ -480,9 +518,9 @@ export default function OptimizationReport({ compact = false }) {
         </div>
       )}
 
-      {/* Symbol cards */}
+      {/* Symbol cards — V4.3: supports 5 symbols */}
       {report ? (
-        <div className={cn("gap-4", compact ? "space-y-3" : "grid grid-cols-1 md:grid-cols-2 gap-4")}>
+        <div className={cn("gap-4", compact ? "space-y-3" : "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4")}>
           {(report.optimization_symbols || ["BTCUSDT", "ETHUSDT"]).map((sym) => (
             <SymbolCard key={sym} sym={sym} data={report.symbols?.[sym]} loading={loading} />
           ))}
@@ -497,7 +535,7 @@ export default function OptimizationReport({ compact = false }) {
         </div>
       )}
 
-      {/* Overall target status */}
+      {/* Overall target status — V4.3: All symbols */}
       {report && (
         <div className={cn(
           "mt-4 p-3 border text-center",
@@ -508,15 +546,23 @@ export default function OptimizationReport({ compact = false }) {
           {report.overall_target_reached ? (
             <div className="flex items-center justify-center gap-2 text-[#00FF94] font-mono font-bold text-sm">
               <CheckCircle className="h-5 w-5" />
-              BTC {report.btc_win_rate?.toFixed(1)}% | ETH {report.eth_win_rate?.toFixed(1)}% — TARGET REACHED
+              TARGET REACHED — ROBUST configs found
             </div>
           ) : (
             <div className="text-[#A1A1AA] text-xs font-mono">
-              BTC: <span className="text-white">{report.btc_win_rate?.toFixed(1) ?? "—"}%</span>
-              {" | "}
-              ETH: <span className="text-white">{report.eth_win_rate?.toFixed(1) ?? "—"}%</span>
+              {(report.optimization_symbols || []).map((sym) => {
+                const s = report.symbols?.[sym];
+                const wr = s?.win_rate ?? 0;
+                const ticker = sym.replace("USDT", "");
+                return (
+                  <span key={sym} className="mr-3">
+                    {ticker}: <span className="text-white">{wr.toFixed(1)}%</span>
+                  </span>
+                );
+              })}
               {" | Target: "}
               <span className="text-[#007AFF]">≥{WR_TARGET}% WR + PF≥{PF_TARGET} + DD&lt;{DD_MAX}% in ALL 3 windows</span>
+              <span className="text-[#555] ml-2">| 24h walk-forward</span>
             </div>
           )}
         </div>

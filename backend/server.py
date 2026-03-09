@@ -64,7 +64,10 @@ def log_signal_decision(symbol: str, decision: str, reason: str, details: Dict =
 # ==================== PRICE CACHE ====================
 price_cache = {
     "BTCUSDT": {"price": 0, "change_24h": 0, "change_percentage_24h": 0, "volume_24h": 0, "high_24h": 0, "low_24h": 0, "timestamp": None},
-    "ETHUSDT": {"price": 0, "change_24h": 0, "change_percentage_24h": 0, "volume_24h": 0, "high_24h": 0, "low_24h": 0, "timestamp": None}
+    "ETHUSDT": {"price": 0, "change_24h": 0, "change_percentage_24h": 0, "volume_24h": 0, "high_24h": 0, "low_24h": 0, "timestamp": None},
+    "SOLUSDT": {"price": 0, "change_24h": 0, "change_percentage_24h": 0, "volume_24h": 0, "high_24h": 0, "low_24h": 0, "timestamp": None},
+    "BNBUSDT": {"price": 0, "change_24h": 0, "change_percentage_24h": 0, "volume_24h": 0, "high_24h": 0, "low_24h": 0, "timestamp": None},
+    "ARBUSDT": {"price": 0, "change_24h": 0, "change_percentage_24h": 0, "volume_24h": 0, "high_24h": 0, "low_24h": 0, "timestamp": None},
 }
 
 # WebSocket connections manager
@@ -216,6 +219,7 @@ TELEGRAM_CONFIG = {
     "notify_sl_tp_hit": True,
     "notify_economic_pause": True,
     "notify_daily_summary": True,
+    "notify_robust_config": True,
 }
 
 async def load_telegram_config():
@@ -259,6 +263,113 @@ async def send_telegram_message(text: str):
     except Exception as e:
         logger.error(f"[TELEGRAM] Send error: {e}")
         return False
+
+
+async def auto_discover_telegram_chat_id():
+    """Auto-discover chat_id from Telegram getUpdates if not set"""
+    if TELEGRAM_CONFIG["chat_id"] or not TELEGRAM_CONFIG["bot_token"]:
+        return
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_CONFIG['bot_token']}/getUpdates"
+        async with httpx.AsyncClient(timeout=10.0) as http_client:
+            resp = await http_client.get(url)
+            if resp.status_code == 200:
+                data = resp.json()
+                results = data.get("result", [])
+                if results:
+                    chat_id = str(results[-1].get("message", {}).get("chat", {}).get("id", ""))
+                    if chat_id:
+                        TELEGRAM_CONFIG["chat_id"] = chat_id
+                        TELEGRAM_CONFIG["enabled"] = True
+                        await save_telegram_config()
+                        logger.info(f"[TELEGRAM] Auto-discovered chat_id: {chat_id}")
+                        return
+                logger.info("[TELEGRAM] No messages found. Send /start to your bot to enable alerts.")
+    except Exception as e:
+        logger.error(f"[TELEGRAM] Auto-discover error: {e}")
+
+
+async def send_robust_alert(symbol: str, config: dict):
+    """V4.3: Send Telegram alert when a ROBUST (3/3) configuration is found"""
+    if not TELEGRAM_CONFIG.get("notify_robust_config", True):
+        return
+
+    wr = config.get("win_rate", 0)
+    pf = config.get("profit_factor", 0)
+    pl = config.get("total_pl", 0)
+    sig = config.get("sig_threshold", 0)
+    sl = config.get("sl_mult", 0)
+    tp = config.get("tp_mult", 0)
+    mode = config.get("mode", "full")
+    trades = config.get("total_trades", 0)
+    dd = config.get("max_drawdown", 0)
+    filter_type = config.get("filter_type", "standard")
+
+    windows = config.get("window_results", [])
+    window_lines = ""
+    for w in windows:
+        status = "PASS" if w.get("passed") else "FAIL"
+        window_lines += (
+            f"  W{w['window']}: WR {w['wr']:.1f}% | PF {w['pf']:.2f} | "
+            f"P/L ${w['pl']:.0f} | {w['trades']}T | {status}\n"
+        )
+
+    ticker = symbol.replace("USDT", "/USDT")
+    msg = (
+        f"<b>ROBUST CONFIG FOUND (3/3)</b>\n"
+        f"{'=' * 30}\n\n"
+        f"<b>Symbol:</b> {ticker}\n"
+        f"<b>Timeframe:</b> 1H (6-month validation)\n"
+        f"<b>Config:</b> {config.get('config_name', '—')}\n"
+        f"<b>Filter Tier:</b> {filter_type.upper()}\n\n"
+        f"<b>Aggregated Metrics (3-Window Avg):</b>\n"
+        f"  <b>Win Rate:</b> {wr:.1f}%\n"
+        f"  <b>Profit Factor:</b> {pf:.2f}\n"
+        f"  <b>Total P/L:</b> ${pl:.2f}\n"
+        f"  <b>Max Drawdown:</b> {dd:.1f}%\n"
+        f"  <b>Trades:</b> {trades}\n\n"
+        f"<b>Per-Window Breakdown:</b>\n"
+        f"{window_lines}\n"
+        f"<b>Config Params:</b>\n"
+        f"  SL: {sl} ATR | TP2: {tp} ATR\n"
+        f"  Signal Threshold: {sig}\n"
+        f"  Mode: {mode.upper()}\n\n"
+        f"V4.3 Walk-Forward Optimizer"
+    )
+    await send_telegram_message(msg)
+
+
+async def send_optimization_summary_alert(results_summary: list):
+    """V4.3: Send summary alert after each optimization cycle"""
+    if not TELEGRAM_CONFIG.get("enabled"):
+        return
+
+    robust_count = sum(1 for r in results_summary if r.get("is_robust"))
+    total = len(results_summary)
+
+    lines = [f"<b>V4.3 Optimization Cycle Complete</b>\n"]
+    lines.append(f"Symbols scanned: {total} | ROBUST: {robust_count}/{total}\n")
+
+    for r in results_summary:
+        sym = r["symbol"].replace("USDT", "")
+        wr = r.get("win_rate", 0)
+        pf = r.get("profit_factor", 0)
+        wp = r.get("windows_passed", 0)
+        is_robust = r.get("is_robust", False)
+
+        if is_robust:
+            icon = "ROBUST"
+        elif wp >= 2:
+            icon = f"{wp}/3"
+        else:
+            icon = f"{wp}/3"
+
+        lines.append(f"  {sym}: WR {wr:.1f}% | PF {pf:.2f} | {icon}")
+
+    if robust_count == 0:
+        lines.append(f"\nNo ROBUST configs found. Market conditions may not favor current strategy logic.")
+
+    await send_telegram_message("\n".join(lines))
 
 async def notify_trade_open(position: Dict):
     """Send notification when a trade is opened"""
@@ -446,7 +557,7 @@ ASSET_CORRELATIONS = {
 PAPER_TRADING_CONFIG = {
     "initial_balance": 10000,
     "auto_trading_enabled": True,
-    "supported_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+    "supported_symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "ARBUSDT"]
 }
 
 # Star ranking thresholds for capital allocation
@@ -604,6 +715,7 @@ _YFINANCE_SYMBOL_MAP = {
     "ETHUSDT": "ETH-USD",
     "SOLUSDT": "SOL-USD",
     "BNBUSDT": "BNB-USD",
+    "ARBUSDT": "ARB-USD",
 }
 
 def fetch_yfinance_klines_sync(symbol: str, interval: str = "1h", months: int = 6) -> List[Dict]:
@@ -4115,8 +4227,8 @@ BACKTEST_CONFIGS_LEGACY = [
 ]
 # (Legacy list kept for reference only — active configs are in BACKTEST_CONFIGS above)
 
-# Symbols to optimize (BTC and ETH only per current strategy phase)
-OPTIMIZATION_SYMBOLS = ["BTCUSDT", "ETHUSDT"]
+# Symbols to optimize (V4.3: expanded to 5 symbols)
+OPTIMIZATION_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "ARBUSDT"]
 
 # Cache for optimization results (updated on each run)
 optimization_cache: Dict = {
@@ -5456,7 +5568,7 @@ async def update_telegram_config(data: dict):
         TELEGRAM_CONFIG["chat_id"] = str(data["chat_id"])
     if "enabled" in data:
         TELEGRAM_CONFIG["enabled"] = data["enabled"]
-    for key in ["notify_trade_open", "notify_trade_close", "notify_sl_tp_hit", "notify_economic_pause", "notify_daily_summary"]:
+    for key in ["notify_trade_open", "notify_trade_close", "notify_sl_tp_hit", "notify_economic_pause", "notify_daily_summary", "notify_robust_config"]:
         if key in data:
             TELEGRAM_CONFIG[key] = data[key]
     
@@ -5495,6 +5607,33 @@ async def trigger_daily_summary():
         raise HTTPException(status_code=400, detail="Telegram notifications are not enabled")
     await send_daily_pnl_summary()
     return {"success": True, "message": "Daily summary sent"}
+
+
+@api_router.post("/telegram/discover-chat-id")
+async def discover_chat_id():
+    """
+    V4.3: Auto-discover chat_id from Telegram getUpdates.
+    User must send /start to the bot first.
+    """
+    if not TELEGRAM_CONFIG["bot_token"]:
+        raise HTTPException(status_code=400, detail="Bot token not configured")
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_CONFIG['bot_token']}/getUpdates"
+        async with httpx.AsyncClient(timeout=10.0) as http_client:
+            resp = await http_client.get(url)
+            if resp.status_code == 200:
+                data = resp.json()
+                results = data.get("result", [])
+                if results:
+                    chat_id = str(results[-1].get("message", {}).get("chat", {}).get("id", ""))
+                    if chat_id:
+                        TELEGRAM_CONFIG["chat_id"] = chat_id
+                        TELEGRAM_CONFIG["enabled"] = True
+                        await save_telegram_config()
+                        return {"success": True, "chat_id": chat_id, "message": "Chat ID discovered and saved!"}
+                return {"success": False, "message": "No messages found. Send /start to @Tradeww_bot on Telegram first."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error: {e}")
 
 # ==================== PORTFOLIO HEATMAP DATA ====================
 
@@ -6161,14 +6300,18 @@ async def get_optimization_report():
 
         report["symbols"][sym] = sym_data
 
-    # Overall status
+    # Overall status — V4.3: check all symbols for any ROBUST config
+    any_robust = any(
+        report["symbols"].get(sym, {}).get("is_robust", False)
+        for sym in OPTIMIZATION_SYMBOLS
+    )
     btc_wr = report["symbols"].get("BTCUSDT", {}).get("win_rate", 0) or 0
     eth_wr = report["symbols"].get("ETHUSDT", {}).get("win_rate", 0) or 0
     report["btc_win_rate"]  = btc_wr
     report["eth_win_rate"]  = eth_wr
-    report["overall_target_reached"] = (btc_wr >= 65.0 and eth_wr >= 65.0)
+    report["overall_target_reached"] = any_robust
     report["optimization_phase"] = (
-        "TARGET_REACHED" if report["overall_target_reached"] else
+        "TARGET_REACHED" if any_robust else
         "OPTIMIZING" if optimization_cache["is_running"] else
         "PENDING" if optimization_cache["last_run"] is None else
         "MONITORING"
@@ -6190,21 +6333,33 @@ async def trigger_optimization_now():
     
     async def _run():
         optimization_cache["is_running"] = True
+        cycle_summary = []
         try:
             for sym in OPTIMIZATION_SYMBOLS:
                 try:
-                    result = await run_backtest_optimize(sym, months=6)  # V4.2: 6-month window
+                    result = await run_backtest_optimize(sym, months=6)
                     await apply_best_backtest_config(sym, result)
-                    best = result.get("best_config", {})
+                    best = result.get("best_config") or {}
+                    is_robust = best.get("is_robust", False)
                     logger.info(
                         f"[OPTIMIZE-MANUAL] {sym}: WR={best.get('win_rate', 0):.1f}% "
                         f"PF={best.get('profit_factor', 0):.2f} "
-                        f"Trades={best.get('total_trades', 0)}"
+                        f"Trades={best.get('total_trades', 0)} "
+                        f"ROBUST={is_robust}"
                     )
+                    cycle_summary.append({
+                        "symbol": sym, "win_rate": best.get("win_rate", 0),
+                        "profit_factor": best.get("profit_factor", 0),
+                        "windows_passed": best.get("windows_passed", 0),
+                        "is_robust": is_robust,
+                    })
+                    if is_robust:
+                        await send_robust_alert(sym, best)
                 except Exception as e:
                     logger.error(f"[OPTIMIZE-MANUAL] {sym} error: {e}")
             optimization_cache["run_count"] += 1
             logger.info(f"[OPTIMIZE] Manual run #{optimization_cache['run_count']} complete")
+            await send_optimization_summary_alert(cycle_summary)
         finally:
             optimization_cache["is_running"] = False
 
@@ -6221,6 +6376,114 @@ async def trigger_weekly_report():
     """Manually trigger weekly performance Telegram report"""
     await send_weekly_performance_report()
     return {"sent": True, "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+@api_router.get("/analytics/export-diagnostics")
+async def export_diagnostics(format: str = "json"):
+    """
+    V4.3: Export full diagnostic data — all non-robust candidates with failure logs
+    across all symbols. Supports JSON and CSV formats.
+    """
+    export_data = []
+
+    for sym in OPTIMIZATION_SYMBOLS:
+        cached_best = optimization_cache["best_configs"].get(sym)
+        nr_candidates = optimization_cache.get("non_robust_candidates", {}).get(sym, [])
+
+        # Include the current best config (robust or not)
+        if cached_best:
+            entry = {
+                "symbol": sym,
+                "config_name": cached_best.get("config_name", "—"),
+                "is_robust": cached_best.get("is_robust", False),
+                "windows_passed": cached_best.get("windows_passed", 0),
+                "win_rate": cached_best.get("win_rate", 0),
+                "profit_factor": cached_best.get("profit_factor", 0),
+                "total_pl": cached_best.get("total_pl", 0),
+                "total_trades": cached_best.get("total_trades", 0),
+                "max_drawdown": cached_best.get("max_drawdown", 0),
+                "ev_per_trade": cached_best.get("ev_per_trade", 0),
+                "filter_type": cached_best.get("filter_type", ""),
+                "sl_mult": cached_best.get("sl_mult", 0),
+                "tp_mult": cached_best.get("tp_mult", 0),
+                "sig_threshold": cached_best.get("sig_threshold", 0),
+                "mode": cached_best.get("mode", ""),
+                "w1_wr": 0, "w1_pf": 0, "w1_pl": 0, "w1_trades": 0, "w1_passed": False,
+                "w2_wr": 0, "w2_pf": 0, "w2_pl": 0, "w2_trades": 0, "w2_passed": False,
+                "w3_wr": 0, "w3_pf": 0, "w3_pl": 0, "w3_trades": 0, "w3_passed": False,
+                "rank": "best",
+            }
+            for w in cached_best.get("window_results", []):
+                wn = w.get("window", 1)
+                entry[f"w{wn}_wr"] = w.get("wr", 0)
+                entry[f"w{wn}_pf"] = w.get("pf", 0)
+                entry[f"w{wn}_pl"] = w.get("pl", 0)
+                entry[f"w{wn}_trades"] = w.get("trades", 0)
+                entry[f"w{wn}_passed"] = w.get("passed", False)
+            entry["failure_reasons"] = "; ".join(
+                f.get("reason", "") for f in cached_best.get("failure_log", [])
+            )
+            export_data.append(entry)
+
+        # Include non-robust candidates
+        for idx, nr in enumerate(nr_candidates):
+            entry = {
+                "symbol": sym,
+                "config_name": nr.get("config_name", "—"),
+                "is_robust": nr.get("is_robust", False),
+                "windows_passed": nr.get("windows_passed", 0),
+                "win_rate": nr.get("win_rate", 0),
+                "profit_factor": nr.get("profit_factor", 0),
+                "total_pl": nr.get("total_pl", 0),
+                "total_trades": nr.get("total_trades", 0),
+                "max_drawdown": nr.get("max_drawdown", 0),
+                "ev_per_trade": nr.get("ev_per_trade", 0),
+                "filter_type": nr.get("filter_type", ""),
+                "sl_mult": nr.get("sl_mult", 0),
+                "tp_mult": nr.get("tp_mult", 0),
+                "sig_threshold": nr.get("sig_threshold", 0),
+                "mode": nr.get("mode", ""),
+                "w1_wr": 0, "w1_pf": 0, "w1_pl": 0, "w1_trades": 0, "w1_passed": False,
+                "w2_wr": 0, "w2_pf": 0, "w2_pl": 0, "w2_trades": 0, "w2_passed": False,
+                "w3_wr": 0, "w3_pf": 0, "w3_pl": 0, "w3_trades": 0, "w3_passed": False,
+                "rank": f"candidate_{idx + 1}",
+            }
+            for w in nr.get("window_results", []):
+                wn = w.get("window", 1)
+                entry[f"w{wn}_wr"] = w.get("wr", 0)
+                entry[f"w{wn}_pf"] = w.get("pf", 0)
+                entry[f"w{wn}_pl"] = w.get("pl", 0)
+                entry[f"w{wn}_trades"] = w.get("trades", 0)
+                entry[f"w{wn}_passed"] = w.get("passed", False)
+            entry["failure_reasons"] = "; ".join(
+                f.get("reason", "") for f in nr.get("failure_log", [])
+            )
+            export_data.append(entry)
+
+    if format == "csv":
+        if not export_data:
+            return {"error": "No diagnostic data available. Run the optimizer first."}
+        import csv
+        import io
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=export_data[0].keys())
+        writer.writeheader()
+        writer.writerows(export_data)
+        csv_content = output.getvalue()
+        from fastapi.responses import Response
+        return Response(
+            content=csv_content,
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=smi_diagnostics.csv"}
+        )
+
+    return {
+        "export_type": "diagnostics",
+        "symbols": OPTIMIZATION_SYMBOLS,
+        "total_entries": len(export_data),
+        "data": export_data,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @api_router.get("/analytics/signal-quality/{symbol}")
@@ -7117,62 +7380,84 @@ async def daily_summary_scheduler():
             await asyncio.sleep(3600)
 
 async def startup_optimization_task():
-    """Run initial optimization on startup after a short delay (BTC + ETH only)"""
-    await asyncio.sleep(60)  # Wait 60s for server to fully initialize
-    logger.info("[OPTIMIZE] Startup optimization starting for BTC + ETH...")
+    """V4.3: Run initial optimization on startup for all 5 symbols"""
+    await asyncio.sleep(60)
+    logger.info(f"[OPTIMIZE] Startup optimization starting for {len(OPTIMIZATION_SYMBOLS)} symbols...")
     optimization_cache["is_running"] = True
+    cycle_summary = []
     try:
         for sym in OPTIMIZATION_SYMBOLS:
             try:
-                result = await run_backtest_optimize(sym, months=6)  # V4.2: 6-month window
+                result = await run_backtest_optimize(sym, months=6)
                 await apply_best_backtest_config(sym, result)
-                best = result.get("best_config", {})
+                best = result.get("best_config") or {}
+                is_robust = best.get("is_robust", False)
                 logger.info(
                     f"[OPTIMIZE-STARTUP] {sym}: WR={best.get('win_rate', 0):.1f}% "
                     f"PF={best.get('profit_factor', 0):.2f} "
                     f"DD={best.get('max_drawdown', 0):.1f}% "
                     f"EV=${best.get('ev_per_trade', 0):.2f} "
-                    f"Trades={best.get('total_trades', 0)}"
+                    f"Trades={best.get('total_trades', 0)} ROBUST={is_robust}"
                 )
+                cycle_summary.append({
+                    "symbol": sym, "win_rate": best.get("win_rate", 0),
+                    "profit_factor": best.get("profit_factor", 0),
+                    "windows_passed": best.get("windows_passed", 0),
+                    "is_robust": is_robust,
+                })
+                if is_robust:
+                    await send_robust_alert(sym, best)
             except Exception as e:
                 logger.error(f"[OPTIMIZE-STARTUP] {sym} error: {e}")
         optimization_cache["run_count"] += 1
         logger.info(f"[OPTIMIZE] Startup optimization complete. Run #{optimization_cache['run_count']}")
+        await send_optimization_summary_alert(cycle_summary)
     finally:
         optimization_cache["is_running"] = False
 
 async def periodic_optimization_loop():
-    """Re-run optimization every 45 minutes for BTC + ETH"""
-    await asyncio.sleep(90)  # Initial delay after startup opt runs
+    """V4.3: Walk-Forward — run full optimization every 24 hours for all symbols"""
+    await asyncio.sleep(90)
     while True:
         try:
-            await asyncio.sleep(45 * 60)  # Run every 45 minutes
+            await asyncio.sleep(24 * 60 * 60)  # V4.3: 24-hour cycle
             if optimization_cache["is_running"]:
-                logger.info("[OPTIMIZE] Skipping periodic run – already running")
+                logger.info("[OPTIMIZE] Skipping periodic run — already running")
                 continue
-            logger.info("[OPTIMIZE] Periodic optimization run started (BTC + ETH)...")
+            logger.info(f"[OPTIMIZE] 24h Walk-Forward scan started ({len(OPTIMIZATION_SYMBOLS)} symbols)...")
             optimization_cache["is_running"] = True
+            cycle_summary = []
             try:
                 for sym in OPTIMIZATION_SYMBOLS:
                     try:
-                        result = await run_backtest_optimize(sym, months=6)  # V4.2: 6-month window
+                        result = await run_backtest_optimize(sym, months=6)
                         await apply_best_backtest_config(sym, result)
-                        best = result.get("best_config", {})
+                        best = result.get("best_config") or {}
+                        is_robust = best.get("is_robust", False)
                         logger.info(
-                            f"[OPTIMIZE-PERIODIC] {sym}: WR={best.get('win_rate', 0):.1f}% "
+                            f"[OPTIMIZE-24H] {sym}: WR={best.get('win_rate', 0):.1f}% "
                             f"PF={best.get('profit_factor', 0):.2f} "
-                            f"EV=${best.get('ev_per_trade', 0):.2f}"
+                            f"EV=${best.get('ev_per_trade', 0):.2f} ROBUST={is_robust}"
                         )
+                        cycle_summary.append({
+                            "symbol": sym, "win_rate": best.get("win_rate", 0),
+                            "profit_factor": best.get("profit_factor", 0),
+                            "windows_passed": best.get("windows_passed", 0),
+                            "is_robust": is_robust,
+                        })
+                        if is_robust:
+                            await send_robust_alert(sym, best)
                     except Exception as e:
-                        logger.error(f"[OPTIMIZE-PERIODIC] {sym} error: {e}")
+                        logger.error(f"[OPTIMIZE-24H] {sym} error: {e}")
                 optimization_cache["run_count"] += 1
-                logger.info(f"[OPTIMIZE] Periodic run #{optimization_cache['run_count']} complete")
+                logger.info(f"[OPTIMIZE] 24h Walk-Forward #{optimization_cache['run_count']} complete")
+                await send_optimization_summary_alert(cycle_summary)
             finally:
                 optimization_cache["is_running"] = False
         except Exception as e:
             logger.error(f"[OPTIMIZE] Periodic loop error: {e}")
             optimization_cache["is_running"] = False
-            await asyncio.sleep(300)  # Wait 5 min on error
+            await asyncio.sleep(300)
 
 @app.on_event("startup")
 async def startup_event():
@@ -7193,14 +7478,16 @@ async def startup_event():
     
     # Load Telegram config from database
     await load_telegram_config()
-    logger.info(f"[BOT] Telegram Notifications: {'ENABLED' if TELEGRAM_CONFIG['enabled'] else 'DISABLED'}")
+    # V4.3: Auto-discover chat_id if not set
+    await auto_discover_telegram_chat_id()
+    logger.info(f"[BOT] Telegram Notifications: {'ENABLED' if TELEGRAM_CONFIG['enabled'] else 'DISABLED'} (chat_id={'set' if TELEGRAM_CONFIG['chat_id'] else 'NOT SET — send /start to bot'})")
     
     # Start background paper trading loop
     asyncio.create_task(paper_trading_loop())
     asyncio.create_task(daily_summary_scheduler())
     asyncio.create_task(periodic_guidance_scheduler())
     asyncio.create_task(weekly_report_scheduler())
-    # Auto optimization: run on startup + periodically every 45 min
+    # Auto optimization: run on startup + 24h walk-forward (V4.3)
     asyncio.create_task(startup_optimization_task())
     asyncio.create_task(periodic_optimization_loop())
     logger.info("[BOT] Paper trading background task started with advanced features")
@@ -7210,8 +7497,8 @@ async def startup_event():
     logger.info(f"[BOT] Liquidity Filter: {ADVANCED_RISK_CONFIG['use_liquidity_filter']}")
     logger.info(f"[BOT] Adaptive Threshold: {ADVANCED_RISK_CONFIG['use_adaptive_threshold']}")
     logger.info(f"[BOT] Economic Event Protection: Active")
-    logger.info(f"[OPTIMIZE] {len(BACKTEST_CONFIGS)} configs loaded | Auto-optimization: ON (60s startup delay, 45min periodic)")
-    logger.info(f"[OPTIMIZE] ADX threshold: 25 | TP structure: partial SL=1ATR TP1=1ATR TP2=2.5ATR | Symbols: {OPTIMIZATION_SYMBOLS}")
+    logger.info(f"[OPTIMIZE] {len(BACKTEST_CONFIGS)} configs loaded | Auto-optimization: ON (startup + 24h walk-forward)")
+    logger.info(f"[OPTIMIZE] Symbols: {OPTIMIZATION_SYMBOLS} | V4.3 Walk-Forward 24h cycle")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
