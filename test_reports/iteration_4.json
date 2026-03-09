@@ -1,0 +1,59 @@
+{
+  "summary": "V4 P/L-Focused Optimization Engine testing. Core V4 features (total_pl, configs=378, tp_structure, signal-quality P/L fields) working correctly when optimization cache is populated. Identified one backend bug: fallback path missing total_pl when no cache exists.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "GET /api/analytics/optimization-report",
+        "issue": "Fallback path (no cached result, lines 5727-5745 in server.py) does NOT include total_pl or val_total_pl fields in sym_data. When cache is cleared/empty (e.g., during a fresh optimization run), the response is missing V4 fields. Fix: add total_pl=r.get('total_pl', 0) to the fallback sym_data dict.",
+        "priority": "MEDIUM"
+      },
+      {
+        "endpoint": "GET /api/analytics/signal-quality/{symbol}",
+        "issue": "top10_by_val_wr returns empty array when optimization cache has no all_results (e.g., during fresh optimizer run or restart). This causes the P/L column in the frontend top-10 table to disappear entirely.",
+        "priority": "MEDIUM"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "backend_passing": {
+    "configs_tested_per_symbol=378": "PASS",
+    "tp_structure shows 1.5-3.5 ATR": "PASS",
+    "total_pl in symbols when cache populated": "PASS",
+    "val total_pl in symbols.validation when cache populated": "PASS",
+    "group_bests total_pl and val_total_pl": "PASS",
+    "signal-quality avg_total_pl in by_filter_type": "PASS",
+    "signal-quality top10 total_pl/val_total_pl when cache populated": "PASS (fails when cache empty)",
+    "run-optimization-now returns configs_per_symbol=378": "PASS"
+  },
+  "frontend_passing": {
+    "OptimizationReport 5-col training grid with TOTAL P/L": "PASS",
+    "OptimizationReport 5-col validation grid with TOTAL P/L": "PASS",
+    "BEST PER FILTER TIER shows P/L dollar amounts": "PASS",
+    "SignalQualityAnalyzer P/L column in top-10 table": "PASS",
+    "SignalQualityAnalyzer GroupCard Avg P/L row": "PASS",
+    "BTC/ETH symbol switching in SQA": "PASS"
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_optimization_v4.py",
+    "/app/test_reports/pytest/pytest_v4_results.xml"
+  ],
+  "action_items": [
+    "Fix fallback path in get_optimization_report() (lines 5727-5745): add total_pl=r.get('total_pl', 0) and group_bests={} to fallback sym_data dict so V4 fields are always present",
+    "Consider keeping stale cache visible during optimization runs rather than clearing it, so top10_by_val_wr remains populated"
+  ],
+  "critical_code_review_comments": [
+    "server.py lines 5727-5745: fallback sym_data dict missing total_pl, adx_min, vol_mult, filter_type, mtf, group_bests keys - inconsistent with cached path - can cause frontend rendering issues",
+    "The fallback path also has no group_bests key which would cause frontend JS error if accessed on initial load before cache populates"
+  ],
+  "updated_files": ["/app/backend/tests/test_optimization_v4.py"],
+  "success_rate": {"backend": "69% (9/13 tests - 4 fail due to empty cache during optimization run)", "frontend": "100%"},
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "V4 tests are in /app/backend/tests/test_optimization_v4.py. The 4 test failures are due to fallback code path (no cache) missing total_pl - not a critical issue when optimizer has completed at least one run. Frontend fully working. Backend fields all correct when cache is populated. The run-optimization-now was triggered during this test session, optimizer takes 15-20 min to complete.",
+  "rca_of_issues": "When optimization cache is empty/cleared (server restart or first run), the fallback path in get_optimization_report() at lines 5727-5745 constructs sym_data without total_pl. This is a code inconsistency - the cache path (lines 5684-5721) includes total_pl but fallback does not. Same issue for signal-quality top10: when all_results cache is empty, top10_by_val_wr returns []. These are transient failures that self-resolve after optimizer completes its first run (~15-20 min)."
+}
