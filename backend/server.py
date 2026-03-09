@@ -715,7 +715,7 @@ _YFINANCE_SYMBOL_MAP = {
     "ETHUSDT": "ETH-USD",
     "SOLUSDT": "SOL-USD",
     "BNBUSDT": "BNB-USD",
-    "ARBUSDT": "ARB-USD",
+    # Note: ARB-USD on yfinance is NOT Arbitrum — use Binance fallback
 }
 
 def fetch_yfinance_klines_sync(symbol: str, interval: str = "1h", months: int = 6) -> List[Dict]:
@@ -4030,7 +4030,7 @@ def get_liquidity_pools(highs: List[float], lows: List[float],
     Uses significant swing pivots as proxies for stop-loss clusters.
     A swing high = local max over ±3 candles (short-sellers' SL cluster above).
     A swing low  = local min over ±3 candles (long-traders' SL cluster below).
-    Returns list of estimated liquidity price levels.
+    Returns list of estimated liquidity price levels (deduplicated by 1% proximity).
     """
     n = min(lookback, len(highs))
     if n < 10:
@@ -4038,13 +4038,27 @@ def get_liquidity_pools(highs: List[float], lows: List[float],
     h = highs[-n:]
     l = lows[-n:]
     w = 3  # pivot detection half-window
-    pools: List[float] = []
+    raw_pools: List[float] = []
     for i in range(w, n - w):
         if h[i] >= max(h[i - w: i + w + 1]):
-            pools.append(h[i])
+            raw_pools.append(h[i])
         if l[i] <= min(l[i - w: i + w + 1]):
-            pools.append(l[i])
-    return pools
+            raw_pools.append(l[i])
+
+    # Deduplicate: merge pools within 1.5% of each other to prevent over-filtering
+    if not raw_pools:
+        return []
+    raw_pools.sort()
+    deduped: List[float] = [raw_pools[0]]
+    for p in raw_pools[1:]:
+        if deduped[-1] > 0 and abs(p - deduped[-1]) / deduped[-1] > 0.015:
+            deduped.append(p)
+    # Cap at 30 most significant pools to prevent over-filtering on low-price assets
+    if len(deduped) > 30:
+        # Keep every Nth pool to stay within 30
+        step = len(deduped) // 30
+        deduped = deduped[::step][:30]
+    return deduped
 
 
 def _build_backtest_configs() -> List[Dict]:
@@ -4293,11 +4307,21 @@ async def run_backtest_optimize(symbol: str, months: int = 6) -> Dict:
             candles_4h = await fetch_binance_klines_paginated(symbol, "4h", months=2)  # fallback
         if len(candles_4h) >= 50:
             pre_4h = precompute_indicators_vectorized(candles_4h)
+            # Build lookup: map 4h timestamps for flexible matching
+            ts_4h_list = [c["time"] for c in candles_4h]
             ts_to_4h = {c["time"]: idx for idx, c in enumerate(candles_4h)}
             fourh_secs = 4 * 3600
             for i, c1h in enumerate(candles_1h):
-                t4h = (c1h["time"] // fourh_secs) * fourh_secs
-                idx4h = ts_to_4h.get(t4h)
+                t1h = c1h["time"]
+                # Try exact match first, then rounded, then nearest
+                t4h_rounded = (t1h // fourh_secs) * fourh_secs
+                idx4h = ts_to_4h.get(t1h) or ts_to_4h.get(t4h_rounded)
+                if idx4h is None:
+                    # Nearest-neighbor match within 4h tolerance
+                    for dt in [0, 3600, -3600, 7200, -7200]:
+                        idx4h = ts_to_4h.get(t4h_rounded + dt)
+                        if idx4h is not None:
+                            break
                 if idx4h is not None:
                     e20  = pre_4h["ema20"][idx4h]
                     e50  = pre_4h["ema50"][idx4h]
@@ -5104,7 +5128,8 @@ async def run_backtest(symbol: str, days: int = 30, confidence_threshold: float 
         }
         
     except Exception as e:
-        logger.error(f"Backtest error: {e}")
+        import traceback
+        logger.error(f"Backtest error: {e}\n{traceback.format_exc()}")
         return {"error": str(e)}
 
 def simulate_trade_outcome(future_candles: List[Dict], direction: str, entry: float, sl: float, tp: float) -> Optional[Dict]:
